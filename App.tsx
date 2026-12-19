@@ -34,7 +34,9 @@ const RankCell = ({ text }: { text: string }) => {
   if (!text) return <span>—</span>;
   const match = text.match(/^(.+?)\s*\((.+)\)$/);
   if (!match) return <span>{text}</span>;
-  return <span>{match[1]}<br /><span className="text-[#707A8A] text-[10px]">({match[2]})</span></span>;
+  // Top-3 table shows only the headline value; the " · 共N次" detail is kept for the full-ranking modal
+  const short = match[2].split(' · ')[0].replace('次/場', '/場');
+  return <span>{match[1]}<br /><span className="text-[#707A8A] text-[10px]">({short})</span></span>;
 };
 
 function pickTopPlayers(
@@ -54,7 +56,7 @@ function pickTopPlayers(
   if (ranked.length === 0) return [];
   if (requirePositive && ranked[0].value <= 0) return [];
 
-  return ranked.slice(0, 3).map((item) => `${item.name} (${formatValue(item.value)})`);
+  return ranked.map((item) => `${item.name} (${formatValue(item.value)})`);
 }
 
 function pickBottomPlayers(
@@ -74,7 +76,7 @@ function pickBottomPlayers(
   if (ranked.length === 0) return [];
   if (requireNegative && ranked[0].value >= 0) return [];
 
-  return ranked.slice(0, 3).map((item) => `${item.name} (${formatValue(item.value)})`);
+  return ranked.map((item) => `${item.name} (${formatValue(item.value)})`);
 }
 
 function pickTopSpecialHands(statsArray: PlayerYearlyStats[]): string[] {
@@ -89,7 +91,7 @@ function pickTopSpecialHands(statsArray: PlayerYearlyStats[]): string[] {
     .sort((a, b) => b.rank - a.rank || b.count - a.count || a.name.localeCompare(b.name));
 
   if (ranked.length === 0) return [];
-  return ranked.slice(0, 3).map((item) => `${item.name} (${item.hand})`);
+  return ranked.map((item) => `${item.name} (${item.hand})`);
 }
 
 function pickTopConsecutiveDealer(games: Game[]): string[] {
@@ -123,23 +125,40 @@ function pickTopConsecutiveDealer(games: Game[]): string[] {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 
   if (ranked.length === 0) return [];
-  return ranked.slice(0, 3).map(([name, count]) => `${name} (連${count})`);
+  return ranked.map(([name, count]) => `${name} (連${count})`);
 }
 
-function pickTopZimoPlayers(games: Game[]): string[] {
+// Per-session average, e.g. "2.5次/場 · 共10次"
+const formatPerGame = (count: number, gamesPlayed: number): string =>
+  `${(count / gamesPlayed).toFixed(1)}次/場 · 共${count}次`;
+
+// Minimum sessions attended (per year) to qualify for per-session rankings
+const MIN_GAMES_FOR_PER_GAME_RANK = 10;
+
+// Rank by count ÷ sessions attended, so frequent attendees aren't penalised/favoured
+function pickTopPerGame(
+  statsArray: PlayerYearlyStats[],
+  getCount: (s: PlayerYearlyStats) => number
+): string[] {
+  return statsArray
+    .map((s) => ({ name: s.name, count: getCount(s), games: s.gamesPlayed }))
+    .filter((item) => item.count > 0 && item.games >= MIN_GAMES_FOR_PER_GAME_RANK)
+    .sort((a, b) =>
+      b.count / b.games - a.count / a.games || b.count - a.count || a.name.localeCompare(b.name))
+    .map((item) => `${item.name} (${formatPerGame(item.count, item.games)})`);
+}
+
+function pickTopZimoPlayers(games: Game[], statsArray: PlayerYearlyStats[]): string[] {
   const zimoCounts = new Map<string, number>();
   for (const game of games) {
-    for (const round of game.rounds) {
+    for (const round of (game.rounds || [])) {
       if (round.winType === 'zimo') {
         const name = game.seats[round.winnerSeat];
         zimoCounts.set(name, (zimoCounts.get(name) || 0) + 1);
       }
     }
   }
-  const ranked = [...zimoCounts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  if (ranked.length === 0) return [];
-  return ranked.slice(0, 3).map(([name, count]) => `${name} (${count}次)`);
+  return pickTopPerGame(statsArray, (s) => zimoCounts.get(s.name) || 0);
 }
 
 function computeYearlyData(games: Game[]): YearlyData[] {
@@ -467,6 +486,7 @@ export default function App() {
 
   // Mahjong reference modal
   const [showMahjong, setShowMahjong] = useState(false);
+  const [rankDetail, setRankDetail] = useState<{ title: string; list: string[]; note?: string } | null>(null);
 
   // ─── Initialization ──────────────────────────────────────────────────────────
 
@@ -2038,11 +2058,7 @@ export default function App() {
             requirePositive: false,
             formatValue: (v) => `$${v}`,
           });
-          const mostLossesTop3 = pickTopPlayers(stats, {
-            getValue: (s) => s.losses,
-            requirePositive: true,
-            formatValue: (v) => `${v}次`,
-          });
+          const mostLossesTop3 = pickTopPerGame(stats, (s) => s.losses);
           const mostMoneyLoseTop3 = pickBottomPlayers(stats, {
             getValue: (s) => s.totalScore,
             requireNegative: true,
@@ -2051,7 +2067,7 @@ export default function App() {
           const maxSingleHandTop3 = pickTopSpecialHands(stats);
           const yearGames = games.filter((g) => new Date(g.date).getFullYear() === year);
           const consecutiveDealerTop3 = pickTopConsecutiveDealer(yearGames);
-          const zimoTop3 = pickTopZimoPlayers(yearGames);
+          const zimoTop3 = pickTopZimoPlayers(yearGames, stats);
           const totalGamesInYear = games.filter((g) => new Date(g.date).getFullYear() === year).length;
           const mostAttendanceTop3 = pickTopPlayers(stats, {
             getValue: (s) => s.gamesPlayed,
@@ -2059,10 +2075,50 @@ export default function App() {
             formatValue: (v) => totalGamesInYear > 0 ? `${Math.round((v / totalGamesInYear) * 100)}%` : String(v),
           });
 
+          const perGameNote = `只計該年度出席滿 ${MIN_GAMES_FOR_PER_GAME_RANK} 場嘅玩家,按每場平均次數排名`;
+          const rankingRows: { title: string; list: string[]; note?: string }[] = [
+            { title: '嬴哂啲錢', list: mostMoneyWinTop3 },
+            { title: '輸哂啲錢', list: mostMoneyLoseTop3 },
+            { title: '至尊雀聖', list: maxSingleHandTop3 },
+            { title: '連莊王', list: consecutiveDealerTop3 },
+            { title: '自摸王', list: zimoTop3, note: perGameNote },
+            { title: '出統王', list: mostLossesTop3, note: perGameNote },
+            { title: '首席見證官', list: mostAttendanceTop3 },
+          ];
+
           const analysis = aiAnalysis[year];
 
           return (
             <div key={year} className="space-y-3">
+              {/* Full ranking modal */}
+              {rankDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={() => setRankDetail(null)}>
+                  <div className="bg-[#1A1D24] rounded-2xl w-full max-w-sm max-h-[80vh] flex flex-col shadow-2xl border border-[#2A2D33]" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between px-4 py-3 border-b border-[#2A2D33]">
+                      <h3 className="font-bold text-[#E0E6ED]">{rankDetail.title} <span className="text-xs font-normal text-[#707A8A]">{year} 全部排名</span></h3>
+                      <button onClick={() => setRankDetail(null)} className="text-[#707A8A] hover:text-[#E0E6ED] px-2">
+                        <i className="fas fa-times" />
+                      </button>
+                    </div>
+                    {rankDetail.note && (
+                      <p className="px-4 pt-2 text-[11px] text-[#707A8A]">{rankDetail.note}</p>
+                    )}
+                    <ol className="overflow-y-auto px-4 py-2">
+                      {rankDetail.list.map((text, i) => {
+                        const m = text.match(/^(.+?)\s*\((.+)\)$/);
+                        const medal = ['text-[#FFD700]', 'text-[#C0C0C0]', 'text-[#CD7F32]'][i] || 'text-[#707A8A]';
+                        return (
+                          <li key={i} className="flex items-center gap-3 py-2 border-b border-[#2A2D33]/50 last:border-b-0 text-sm">
+                            <span className={`w-6 text-right font-bold ${medal}`}>{i + 1}</span>
+                            <span className="flex-1 font-medium text-[#E0E6ED]">{m ? m[1] : text}</span>
+                            {m && <span className="text-xs text-[#707A8A] whitespace-nowrap">{m[2]}</span>}
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </div>
+                </div>
+              )}
               <div className="flex items-center justify-between px-1">
                 <h2 className="text-xl font-bold text-[#E0E6ED]">Year {year}</h2>
                 <Button
@@ -2101,48 +2157,21 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody className="text-[#E0E6ED]">
-                      <tr className="border-b border-[#2A2D33]/50">
-                        <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">嬴哂啲錢</td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostMoneyWinTop3[0]} /></td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostMoneyWinTop3[1]} /></td>
-                        <td className="py-1.5 sm:py-2"><RankCell text={mostMoneyWinTop3[2]} /></td>
-                      </tr>
-                      <tr className="border-b border-[#2A2D33]/50">
-                        <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">出統王</td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostLossesTop3[0]} /></td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostLossesTop3[1]} /></td>
-                        <td className="py-1.5 sm:py-2"><RankCell text={mostLossesTop3[2]} /></td>
-                      </tr>
-                      <tr className="border-b border-[#2A2D33]/50">
-                        <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">輸哂啲錢</td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostMoneyLoseTop3[0]} /></td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostMoneyLoseTop3[1]} /></td>
-                        <td className="py-1.5 sm:py-2"><RankCell text={mostMoneyLoseTop3[2]} /></td>
-                      </tr>
-                      <tr className="border-b border-[#2A2D33]/50">
-                        <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">至尊雀聖</td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={maxSingleHandTop3[0]} /></td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={maxSingleHandTop3[1]} /></td>
-                        <td className="py-1.5 sm:py-2"><RankCell text={maxSingleHandTop3[2]} /></td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">連莊王</td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={consecutiveDealerTop3[0]} /></td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={consecutiveDealerTop3[1]} /></td>
-                        <td className="py-1.5 sm:py-2"><RankCell text={consecutiveDealerTop3[2]} /></td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">自摸王</td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={zimoTop3[0]} /></td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={zimoTop3[1]} /></td>
-                        <td className="py-1.5 sm:py-2"><RankCell text={zimoTop3[2]} /></td>
-                      </tr>
-                      <tr>
-                        <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">首席見證官</td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostAttendanceTop3[0]} /></td>
-                        <td className="py-1.5 sm:py-2 pr-2"><RankCell text={mostAttendanceTop3[1]} /></td>
-                        <td className="py-1.5 sm:py-2"><RankCell text={mostAttendanceTop3[2]} /></td>
-                      </tr>
+                      {rankingRows.map((row, idx) => (
+                        <tr
+                          key={row.title}
+                          onClick={() => row.list.length > 0 && setRankDetail(row)}
+                          className={`${idx < rankingRows.length - 1 ? 'border-b border-[#2A2D33]/50' : ''} ${row.list.length > 0 ? 'cursor-pointer hover:bg-[#2A2D33]/40 active:bg-[#2A2D33]/60' : ''}`}
+                        >
+                          <td className="py-1.5 sm:py-2 pr-2 whitespace-nowrap">
+                            {row.title}
+                            {row.list.length > 0 && <i className="fas fa-chevron-right text-[9px] text-[#707A8A] ml-1" />}
+                          </td>
+                          <td className="py-1.5 sm:py-2 pr-2"><RankCell text={row.list[0]} /></td>
+                          <td className="py-1.5 sm:py-2 pr-2"><RankCell text={row.list[1]} /></td>
+                          <td className="py-1.5 sm:py-2"><RankCell text={row.list[2]} /></td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
