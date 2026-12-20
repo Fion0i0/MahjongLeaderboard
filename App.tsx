@@ -1,8 +1,9 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Game, Player, Round, PlayerYearlyStats, YearlyData, GeminiAnalysisResult } from './types';
+import { Game, Player, Round, PlayerYearlyStats, YearlyData } from './types';
 import { subscribeToGames, addGame, deleteGame as deleteGameFromDB, saveDraftSession, loadDraftSession, clearDraftSession, DraftSession, signInAnonymousUser, migrateSpecialNames } from './firebaseService';
-import { parseGameWithAI, analyzePerformanceWithAI } from './geminiService';
+import { parseGameWithAI } from './geminiService';
+import { AwardCertificateModal } from './AwardCertificate';
 import { VIPMember, loadVIPList } from './VIP/vipList';
 import { parseFanFromText } from './fanCalculator';
 import iconImg from './icon.png';
@@ -480,9 +481,8 @@ export default function App() {
   const [aiPrompt, setAiPrompt] = useState('');
   const [isAiParsing, setIsAiParsing] = useState(false);
 
-  // AI analysis
-  const [aiAnalysis, setAiAnalysis] = useState<Record<number, GeminiAnalysisResult | null>>({});
-  const [isAiAnalyzing, setIsAiAnalyzing] = useState<number | null>(null);
+  // Award certificates
+  const [showAwards, setShowAwards] = useState(false);
 
   // Mahjong reference modal
   const [showMahjong, setShowMahjong] = useState(false);
@@ -947,18 +947,6 @@ export default function App() {
       alert('AI parsing failed. Please try manual entry.');
     }
     setIsAiParsing(false);
-  };
-
-  const handleAiAnalyze = async (year: number) => {
-    setIsAiAnalyzing(year);
-    try {
-      const yearGames = games.filter((g) => new Date(g.date).getFullYear() === year);
-      const result = await analyzePerformanceWithAI(JSON.stringify(yearGames), year);
-      setAiAnalysis((prev) => ({ ...prev, [year]: result }));
-    } catch {
-      alert('AI analysis failed. Please try again.');
-    }
-    setIsAiAnalyzing(null);
   };
 
   // ─── Home Page ──────────────────────────────────────────────────────────────
@@ -2086,8 +2074,6 @@ export default function App() {
             { title: '首席見證官', list: mostAttendanceTop3 },
           ];
 
-          const analysis = aiAnalysis[year];
-
           return (
             <div key={year} className="space-y-3">
               {/* Full ranking modal */}
@@ -2123,21 +2109,11 @@ export default function App() {
                 <h2 className="text-xl font-bold text-[#E0E6ED]">Year {year}</h2>
                 <Button
                   variant="secondary"
-                  onClick={() => handleAiAnalyze(year)}
-                  disabled={isAiAnalyzing === year}
+                  onClick={() => setShowAwards(true)}
                   className="text-sm px-3 py-1"
                 >
-                  {isAiAnalyzing === year ? (
-                    <>
-                      <i className="fas fa-spinner fa-spin mr-1" />
-                      Analyzing...
-                    </>
-                  ) : (
-                    <>
-                      <i className="fas fa-wand-magic-sparkles mr-1" />
-                      AI Analysis
-                    </>
-                  )}
+                  <i className="fas fa-award mr-1" />
+                  即時頒獎狀
                 </Button>
               </div>
 
@@ -2227,45 +2203,8 @@ export default function App() {
                 </div>
               </Card>
 
-              {/* AI Analysis Results */}
-              {analysis && (
-                <Card className="border-[#87DD87]/30">
-                  <h3 className="text-sm font-semibold text-[#87DD87] mb-3">
-                    <i className="fas fa-wand-magic-sparkles mr-1" />
-                    AI Analysis
-                  </h3>
-
-                  <p className="text-[#E0E6ED] mb-4">{analysis.summary}</p>
-
-                  {analysis.playerInsights.length > 0 && (
-                    <div className="space-y-2 mb-4">
-                      <h4 className="text-xs font-semibold text-[#707A8A] uppercase tracking-wide">
-                        Player Insights
-                      </h4>
-                      {analysis.playerInsights.map((pi, i) => (
-                        <div key={i} className="bg-[#0B0E14] rounded-lg p-3">
-                          <span className="font-semibold text-[#87DD87]">{pi.name}</span>
-                          <span className="text-[#E0E6ED] ml-2">{pi.insight}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {analysis.funFacts.length > 0 && (
-                    <div>
-                      <h4 className="text-xs font-semibold text-[#707A8A] uppercase tracking-wide mb-2">
-                        Fun Facts
-                      </h4>
-                      <ul className="space-y-1">
-                        {analysis.funFacts.map((fact, i) => (
-                          <li key={i} className="text-sm text-[#E0E6ED]">
-                            <span className="text-[#FFD700] mr-1">★</span> {fact}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </Card>
+              {showAwards && (
+                <AwardCertificateModal year={year} awards={rankingRows} onClose={() => setShowAwards(false)} />
               )}
             </div>
           );
